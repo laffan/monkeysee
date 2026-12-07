@@ -1,4 +1,4 @@
-# monkeysee, manual mode
+# monkeysee, manual mode for macOS
 
 A Mac app for recording feature clips by hand. A frame sits on screen at
 the size of the site's clips (1280 × 800 points, which is 2560 × 1600 on
@@ -7,7 +7,8 @@ feature, a countdown runs, and everything inside the frame is recorded
 until you press Stop. Then you trim the clip and it's saved under the
 feature's name.
 
-Agent mode (scripted clips recorded in Chromium) is in `../agent-mode`.
+Agent mode (scripted clips recorded in Chromium) is in `../agent-mode`,
+and the iPhone and iPad version of this app is in `../manual-mode-ios`.
 
 > Not built or run yet: this was written without a Mac. Expect to fix a
 > compile error or two on the first build.
@@ -16,7 +17,7 @@ Agent mode (scripted clips recorded in Chromium) is in `../agent-mode`.
 
 Needs macOS 14 or later and Xcode 16 or later.
 
-1. Open `manual-mode/MonkeySee.xcodeproj` in Xcode.
+1. Open `manual-mode-macos/MonkeySee.xcodeproj` in Xcode.
 2. Select the MonkeySee target > Signing & Capabilities and pick your Team
    (a free personal team is fine). See "Permissions" for why.
 3. Press Run (⌘R). The frame and sidebar appear on the main screen.
