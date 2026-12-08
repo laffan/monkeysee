@@ -10,6 +10,7 @@ struct CaptionTrack: View {
     let duration: Double
     @Binding var captions: [KeyCaption]
     @Binding var selected: UUID?
+    var trackHeight: CGFloat = 34
     var onScrub: (Double) -> Void
 
     /// The caption being dragged, as it was when the drag began.
@@ -18,7 +19,7 @@ struct CaptionTrack: View {
     /// The same inset as the trim bar's handles, so times line up.
     private var inset: CGFloat { 18 }
     private var handleWidth: CGFloat { 12 }
-    private var height: CGFloat { 34 }
+    private var height: CGFloat { trackHeight }
 
     var body: some View {
         GeometryReader { geo in
@@ -54,6 +55,8 @@ struct CaptionTrack: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .frame(width: max(8, b - a), height: height)
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
+                        .hoverEffect(.lift)
                         .offset(x: inset + a)
                         .onTapGesture {
                             selected = caption.id
@@ -129,6 +132,7 @@ struct CaptionTrack: View {
             .overlay(Image(systemName: systemImage).font(.subheadline).foregroundStyle(Color.accentColor))
             .shadow(color: .black.opacity(0.3), radius: 1)
             .contentShape(Rectangle().inset(by: -8))
+            .hoverEffect(.highlight)
     }
 
     private func drag(onChange: @escaping (CGFloat) -> Void) -> some Gesture {

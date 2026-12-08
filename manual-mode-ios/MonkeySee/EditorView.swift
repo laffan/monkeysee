@@ -1,22 +1,22 @@
 import AVFoundation
-import AVKit
 import SwiftUI
 import UIKit
 
-/// Plays a take or a saved clip's original with the trim bar under it.
-/// The yellow handles trim the start and end; Cut adds a red part that is
-/// left out of the middle. Keys pressed on a keyboard (or picked with the
-/// Keys button) become captions on their own track, shown in a pill like
-/// the Mac app's overlay. Save exports the rest as the feature's clip.
+/// The main area of the app: a take or a saved clip, played without the
+/// system controls, over a timeline.
 ///
-/// A new take opens here after recording (Discard deletes it). A saved
-/// clip opens here from the Clips list, with its trim and cuts as they
-/// were saved, so they can be changed and saved again.
+/// The timeline has a time ruler, the trim bar (yellow handles trim the
+/// start and end, red parts are cut out of the middle) and the Keys track
+/// (shortcut captions shown in a pill like the Mac app's overlay). Save
+/// exports the kept parts as the feature's clip, with the captions drawn
+/// in. A saved clip keeps its original, so all of it can be changed later.
+///
+/// With a hardware keyboard: space plays, ← → step a frame, ⌘← ⌘→ go to
+/// the trim's start and end, ⌘B cuts, ⌫ removes what's picked, ⌘Z and ⇧⌘Z
+/// undo and redo, ⌘S saves, ⇧⌘K captures keys. While keys are captured,
+/// every shortcut pressed becomes a caption instead (space still plays).
 struct EditorView: View {
-    enum Source {
-        case take(Take)
-        case clip(SavedClip)
-    }
+    typealias Source = EditorSource
 
     @ObservedObject var model: AppModel
     let source: Source
@@ -24,14 +24,18 @@ struct EditorView: View {
     @StateObject private var playback: Playback
     @StateObject private var keys = KeyListener()
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     @State private var duration: Double = 0
     @State private var edit = ClipEdit(start: 0, end: 0)
+    /// The edit as it was opened or last saved.
     @State private var savedEdit: ClipEdit?
     @State private var selectedCut: UUID?
     @State private var selectedCaption: UUID?
     /// The caption added last, which a repeated modifier tap counts up.
     @State private var lastCaptionID: UUID?
     @State private var keyEntry: KeyEntry?
+    @State private var capturingKeys = false
     /// The video's size in pixels, the right way up.
     @State private var videoSize: CGSize = .zero
     @State private var thumbnails: [UIImage] = []
@@ -40,7 +44,14 @@ struct EditorView: View {
     @State private var saving = false
     @State private var message: String?
     @State private var confirmDiscard = false
-    @State private var confirmClose = false
+
+    // Undo: changes closer together than `coalesceSeconds` (a drag) are one step.
+    @State private var undoStack: [ClipEdit] = []
+    @State private var redoStack: [ClipEdit] = []
+    @State private var lastChange = Date.distantPast
+    /// An edit set by undo, redo, revert or loading, not to be recorded.
+    @State private var historyTarget: ClipEdit?
+    private static let coalesceSeconds: TimeInterval = 0.6
 
     private enum KeyEntry: Identifiable {
         case add
@@ -65,239 +76,115 @@ struct EditorView: View {
         _playback = StateObject(wrappedValue: Playback(url: url))
     }
 
+    private var regular: Bool { sizeClass == .regular }
+    private var ready: Bool { duration > 0 && !saving }
+    private var hasChanges: Bool { savedEdit != nil && edit != savedEdit }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                VideoPlayer(player: playback.player) { captionPreview }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                if duration > 0 {
-                    TrimBar(duration: duration,
-                            edit: $edit,
-                            selectedCut: $selectedCut,
-                            thumbnails: thumbnails,
-                            playhead: playback.time) { time in
-                        playback.scrub(to: time)
-                    }
-                    CaptionTrack(duration: duration,
-                                 captions: $edit.captions,
-                                 selected: $selectedCaption) { time in
-                        playback.scrub(to: time)
-                    }
-                    controls
-                } else if !loading {
-                    Text("This video couldn't be opened, or it's empty.")
-                        .foregroundStyle(.secondary)
-                }
-
-                details
-            }
-            .padding()
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { leadingButton }
-                ToolbarItem(placement: .confirmationAction) { saveButton }
-            }
-            .confirmationDialog(discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
-                Button(discardButton, role: .destructive) { discard() }
-            } message: {
-                Text(discardMessage)
-            }
-            .sheet(item: $keyEntry) { entry in
-                keyEntrySheet(entry)
-            }
-            .confirmationDialog("Close without saving?", isPresented: $confirmClose, titleVisibility: .visible) {
-                Button("Close without saving", role: .destructive) { close() }
-            } message: {
-                Text("Your changes to the trim and cuts are lost. The saved clip stays as it was.")
-            }
+        VStack(spacing: 0) {
+            stage
+            Divider()
+            timelinePanel
         }
-        .interactiveDismissDisabled()
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarRole(.editor)
+        .toolbar { toolbarContent }
+        .confirmationDialog(discardTitle, isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button(discardButton, role: .destructive) { discard() }
+        } message: {
+            Text(discardMessage)
+        }
+        .sheet(item: $keyEntry) { entry in
+            keyEntrySheet(entry)
+        }
         .task { await load() }
-        .onChange(of: edit) { _, newValue in playback.apply(newValue) }
+        .onChange(of: edit) { old, new in editChanged(from: old, to: new) }
         .onChange(of: selectedCut) { _, id in if id != nil { selectedCaption = nil } }
         .onChange(of: selectedCaption) { _, id in if id != nil { selectedCut = nil } }
-        .onChange(of: keyEntry?.id) { _, id in keys.paused = id != nil }
+        .onChange(of: keyEntry?.id) { _, _ in updateListening() }
+        .onChange(of: capturingKeys) { _, _ in updateListening() }
+        .onChange(of: saving) { _, _ in updateListening() }
+        .onChange(of: keys.keyboardConnected) { _, connected in if !connected { capturingKeys = false } }
         .onAppear {
             keys.onKeys = { caps, count in addCaption(caps, count: count) }
+            updateListening()
         }
         .onDisappear {
             keys.onKeys = nil
             playback.release()
+            model.editorHasChanges = false
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: edit.cuts.count)
+        .sensoryFeedback(.impact(weight: .light), trigger: edit.captions.count)
     }
 
-    // MARK: Parts
+    // MARK: Stage
 
-    @ViewBuilder
-    private var leadingButton: some View {
-        switch source {
-        case .take:
-            Button("Discard", role: .destructive) { confirmDiscard = true }
-                .disabled(saving)
-        case .clip:
-            Button("Close") {
-                if duration > 0 && edit != savedEdit { confirmClose = true } else { close() }
-            }
-            .disabled(saving)
-        }
-    }
-
-    @ViewBuilder
-    private var saveButton: some View {
-        if saving {
-            ProgressView()
-        } else {
-            Button("Save") { save() }
-                .bold()
-                .disabled(duration <= 0 || saveFeatureName == nil || edit.keptDuration <= 0 || isUnchangedClip)
-        }
-    }
-
-    private var controls: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(Self.format(edit.start))
-                Spacer()
-                Text("Clip \(Self.format(edit.keptDuration))").bold()
-                Spacer()
-                Text(Self.format(edit.end))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-
-            HStack(spacing: 12) {
-                Button {
-                    playback.togglePlay()
-                } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .frame(width: 28)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-
-                if let id = selectedCaption {
-                    Button {
-                        keyEntry = .change(id)
-                    } label: {
-                        Label("Change", systemImage: "keyboard")
-                    }
-                    .buttonStyle(.bordered)
-                    Button(role: .destructive) {
-                        edit.captions.removeAll { $0.id == id }
-                        selectedCaption = nil
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                    }
-                    .buttonStyle(.bordered)
-                    Button("Done") { selectedCaption = nil }
-                        .buttonStyle(.bordered)
-                } else if let id = selectedCut {
-                    Button(role: .destructive) {
-                        edit.cuts.removeAll { $0.id == id }
-                        selectedCut = nil
-                    } label: {
-                        Label("Remove cut", systemImage: "arrow.uturn.backward")
-                    }
-                    .buttonStyle(.bordered)
-                    Button("Done") { selectedCut = nil }
-                        .buttonStyle(.bordered)
-                } else {
-                    Button {
-                        addCut()
-                    } label: {
-                        Label("Cut", systemImage: "scissors")
-                    }
-                    .buttonStyle(.bordered)
-                    Button {
-                        keyEntry = .add
-                    } label: {
-                        Label("Keys", systemImage: "keyboard")
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                Spacer()
-
-                if case .clip(let clip) = source {
-                    ShareLink(item: clip.url) { Image(systemName: "square.and.arrow.up") }
-                        .accessibilityLabel("Share clip")
-                    Button(role: .destructive) {
-                        confirmDiscard = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .accessibilityLabel("Delete clip")
-                    .disabled(saving)
+    private var stage: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                PlayerSurface(player: playback.player)
+                captionPreview(in: geo.size)
+                if loading {
+                    ProgressView().tint(.white)
+                } else if duration <= 0 {
+                    Label("This video couldn't be opened, or it's empty.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.white)
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { if ready { playback.togglePlay() } }
         }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if selectedCut != nil {
-                Text("Drag the white handles to set the part to cut out. Tap another red part to pick it.")
-                    .foregroundStyle(.secondary)
-            } else if selectedCaption != nil {
-                Text("Drag the keys to move them, or their white handles to change how long they show.")
-                    .foregroundStyle(.secondary)
-            } else if duration > 0 {
-                Text(keys.keyboardConnected
-                     ? "Press a shortcut to show it from the white line, or while it plays. Cut leaves out a part in the middle."
-                     : "Keys adds a shortcut caption at the white line; with a keyboard connected, just press it. Cut leaves out a part in the middle.")
-                    .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            if capturingKeys {
+                Label("Capturing keys", systemImage: "record.circle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.red.opacity(0.85)))
+                    .padding(12)
+                    .transition(.opacity)
             }
-            if case .take(let take) = source, take.interrupted {
-                Label("The recording stopped unexpectedly. This is what was saved.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            if case .clip(let clip) = source, clip.original == nil {
-                Text("This clip was saved before monkeysee kept originals, so it's edited from the clip itself. What was trimmed off before can't come back.")
-                    .foregroundStyle(.secondary)
-            }
-            if needsFeaturePicker {
-                Picker("Save as", selection: $chosenFeatureID) {
-                    Text("Choose a feature").tag(UUID?.none)
-                    ForEach(model.features) { feature in
-                        Text(feature.name).tag(Optional(feature.id))
-                    }
+        }
+        .overlay {
+            if saving {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Saving…").font(.callout.weight(.medium))
                 }
-            }
-            if let text = destinationText {
-                Text(text).foregroundStyle(.secondary)
-            }
-            if let message {
-                Text(message).foregroundStyle(.red)
+                .padding(20)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .font(.footnote)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.easeInOut(duration: 0.2), value: capturingKeys)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Video")
+        .accessibilityAction(named: playback.isPlaying ? "Pause" : "Play") { if ready { playback.togglePlay() } }
     }
 
     /// The caption at the playhead, drawn over the video where the export
     /// puts it.
-    private var captionPreview: some View {
-        GeometryReader { geo in
-            let t = playback.time
-            if videoSize.width > 0,
-               let caption = edit.captions.last(where: { $0.start <= t && t < $0.end }) {
-                let fit = aspectFit(videoSize, in: geo.size)
-                let points = videoSize.width / max(displayScale, 1)
-                let s = fit.width / points
-                ZStack(alignment: .bottom) {
-                    Color.clear
-                    KeyCaptionPill(caps: caption.caps, count: caption.count)
-                        .scaleEffect(s, anchor: .bottom)
-                        .padding(.bottom, KeyCaptionPill.bottomInset * s)
-                }
-                .frame(width: fit.width, height: fit.height)
-                .position(x: fit.midX, y: fit.midY)
-                .allowsHitTesting(false)
+    @ViewBuilder
+    private func captionPreview(in size: CGSize) -> some View {
+        let t = playback.time
+        if videoSize.width > 0,
+           let caption = edit.captions.last(where: { $0.start <= t && t < $0.end }) {
+            let fit = aspectFit(videoSize, in: size)
+            let points = videoSize.width / max(displayScale, 1)
+            let s = fit.width / points
+            ZStack(alignment: .bottom) {
+                Color.clear
+                KeyCaptionPill(caps: caption.caps, count: caption.count)
+                    .scaleEffect(s, anchor: .bottom)
+                    .padding(.bottom, KeyCaptionPill.bottomInset * s)
             }
+            .frame(width: fit.width, height: fit.height)
+            .position(x: fit.midX, y: fit.midY)
+            .allowsHitTesting(false)
         }
     }
 
@@ -308,30 +195,272 @@ struct EditorView: View {
         return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
     }
 
-    @ViewBuilder
-    private func keyEntrySheet(_ entry: KeyEntry) -> some View {
-        switch entry {
-        case .add:
-            KeyEntrySheet(title: "Add keys", initial: []) { caps in
-                addCaption(caps, count: 0)
+    // MARK: Timeline
+
+    private var timelinePanel: some View {
+        VStack(spacing: regular ? 12 : 8) {
+            transportRow
+            if duration > 0 {
+                VStack(spacing: 6) {
+                    TimeRuler(duration: duration) { scrub(to: $0) }
+                    TrimBar(duration: duration,
+                            edit: $edit,
+                            selectedCut: $selectedCut,
+                            thumbnails: thumbnails,
+                            playhead: playback.time,
+                            barHeight: regular ? 64 : 52) { scrub(to: $0) }
+                    CaptionTrack(duration: duration,
+                                 captions: $edit.captions,
+                                 selected: $selectedCaption,
+                                 trackHeight: regular ? 36 : 30) { scrub(to: $0) }
+                }
+                .disabled(saving)
             }
-        case .change(let id):
-            KeyEntrySheet(title: "Change keys",
-                          initial: edit.captions.first(where: { $0.id == id })?.caps ?? []) { caps in
-                if let i = edit.captions.firstIndex(where: { $0.id == id }) {
-                    edit.captions[i].caps = caps
-                    edit.captions[i].count = 0
+            actionRow
+            footer
+        }
+        .padding(.horizontal, regular ? 20 : 12)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(.bar)
+    }
+
+    private var transportRow: some View {
+        HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(Self.format(playback.time))
+                    .font((regular ? Font.title3 : Font.body).monospacedDigit().weight(.semibold))
+                Text("Clip \(Self.format(edit.keptDuration))")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+
+            HStack(spacing: regular ? 14 : 4) {
+                transportButton("backward.end.fill", "Go to start", shortcut(.leftArrow, .command)) {
+                    scrub(to: edit.start)
+                }
+                transportButton("backward.frame.fill", "Back one frame", shortcut(.leftArrow)) {
+                    playback.step(frames: -1, duration: duration)
+                }
+                Button {
+                    playback.togglePlay()
+                } label: {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title2)
+                        .frame(width: 48, height: 40)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .keyboardShortcut(.space, modifiers: [])
+                .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+                transportButton("forward.frame.fill", "Forward one frame", shortcut(.rightArrow)) {
+                    playback.step(frames: 1, duration: duration)
+                }
+                transportButton("forward.end.fill", "Go to end", shortcut(.rightArrow, .command)) {
+                    scrub(to: max(edit.start, edit.end - Playback.frame))
                 }
             }
+            .disabled(!ready)
+
+            HStack(spacing: regular ? 14 : 4) {
+                transportButton("arrow.uturn.backward", "Undo", shortcut("z", .command)) { undo() }
+                    .disabled(undoStack.isEmpty || saving)
+                transportButton("arrow.uturn.forward", "Redo", shortcut("z", [.command, .shift])) { redo() }
+                    .disabled(redoStack.isEmpty || saving)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    private func transportButton(_ systemImage: String, _ label: String, _ shortcut: KeyboardShortcut?,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(regular ? .title3 : .body)
+                .frame(width: regular ? 40 : 34, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .hoverEffect(.highlight)
+        .keyboardShortcut(shortcut)
+        .accessibilityLabel(label)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 10) {
+            if let cut = edit.cuts.first(where: { $0.id == selectedCut }) {
+                selectionLabel("scissors", tint: .red, title: "Cut", start: cut.start, end: cut.end)
+                Spacer(minLength: 8)
+                Button(role: .destructive) { removeSelection() } label: {
+                    Label("Remove cut", systemImage: "trash")
+                }
+                .keyboardShortcut(shortcut(.delete))
+                Button("Done") { deselect() }
+                    .keyboardShortcut(shortcut(.escape))
+            } else if let caption = edit.captions.first(where: { $0.id == selectedCaption }) {
+                selectionLabel("keyboard", tint: .accentColor, title: caption.label, start: caption.start, end: caption.end)
+                Spacer(minLength: 8)
+                Button { keyEntry = .change(caption.id) } label: {
+                    Label("Change keys", systemImage: "pencil")
+                }
+                Button(role: .destructive) { removeSelection() } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+                .keyboardShortcut(shortcut(.delete))
+                Button("Done") { deselect() }
+                    .keyboardShortcut(shortcut(.escape))
+            } else {
+                Button { addCut() } label: {
+                    Label("Cut", systemImage: "scissors")
+                }
+                .keyboardShortcut(shortcut("b", .command))
+                Button { keyEntry = .add } label: {
+                    Label("Add keys", systemImage: "plus")
+                }
+                Spacer(minLength: 8)
+            }
+            captureToggle
+        }
+        .buttonStyle(.bordered)
+        .controlSize(regular ? .regular : .small)
+        .labelStyle(regular ? AnyLabelStyle(.titleAndIcon) : AnyLabelStyle(.iconOnly))
+        .disabled(!ready)
+    }
+
+    private var captureToggle: some View {
+        Toggle(isOn: $capturingKeys) {
+            Label(capturingKeys ? "Capturing keys" : "Capture keys",
+                  systemImage: capturingKeys ? "record.circle.fill" : "keyboard")
+        }
+        .toggleStyle(.button)
+        .tint(.red)
+        .disabled(!keys.keyboardConnected)
+        .keyboardShortcut(capturingKeys ? nil : KeyboardShortcut("k", modifiers: [.command, .shift]))
+        .accessibilityHint(keys.keyboardConnected
+                           ? "While on, shortcuts you press become captions."
+                           : "Connect a keyboard to capture keys.")
+    }
+
+    private func selectionLabel(_ systemImage: String, tint: Color, title: String,
+                                start: Double, end: Double) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: systemImage).foregroundStyle(tint)
+            Text(title).fontWeight(.semibold).lineLimit(1)
+            Text("\(Self.format(start)) – \(Self.format(end))  ·  \(String(format: "%.1f s", end - start))")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if needsFeaturePicker {
+                HStack {
+                    Text("Save as")
+                    Picker("Save as", selection: $chosenFeatureID) {
+                        Text("Choose a feature").tag(UUID?.none)
+                        ForEach(model.features) { feature in
+                            Text(feature.name).tag(Optional(feature.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+            }
+            if case .take(let take) = source, take.interrupted {
+                Label("The recording stopped unexpectedly. This is what was saved.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+            if case .clip(let clip) = source, clip.original == nil {
+                Text("Saved before monkeysee kept originals, so this edits the clip itself. What was trimmed off before can't come back.")
+                    .foregroundStyle(.secondary)
+            }
+            if let message {
+                Text(message).foregroundStyle(.red)
+            } else {
+                Text(hint).foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(2)
+    }
+
+    private var hint: String {
+        if capturingKeys {
+            return "Press shortcuts to add them at the playhead, or play and press along. Editor shortcuts are off until you stop capturing."
+        }
+        if selectedCut != nil {
+            return "Drag the white handles to set the part that's left out."
+        }
+        if selectedCaption != nil {
+            return "Drag the keys to move them, or their white handles to change how long they show."
+        }
+        var text = "Drag the yellow handles to trim. Cut leaves out a part at the playhead."
+        if case .take = source, let destination = destinationText { text += " " + destination }
+        if keys.keyboardConnected {
+            text += " Space plays, ← → step a frame."
+        }
+        return text
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            switch source {
+            case .take:
+                Button(role: .destructive) { confirmDiscard = true } label: {
+                    Label("Discard take", systemImage: "trash")
+                }
+                .disabled(saving)
+            case .clip(let clip):
+                ShareLink(item: clip.url) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .disabled(saving)
+                Menu {
+                    Button { revert() } label: {
+                        Label("Revert to saved", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!hasChanges)
+                    Button(role: .destructive) { confirmDiscard = true } label: {
+                        Label("Delete clip", systemImage: "trash")
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .disabled(saving)
+            }
+            if saving {
+                ProgressView()
+            } else {
+                Button("Save") { save() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSave)
+                    .keyboardShortcut(shortcut("s", .command))
+            }
+        }
+    }
+
+    private var canSave: Bool {
+        guard ready, saveFeatureName != nil, edit.keptDuration > 0 else { return false }
+        if case .clip(let clip) = source, clip.original != nil { return hasChanges }
+        return true
     }
 
     // MARK: Names
 
     private var title: String {
         switch source {
-        case .take: return "Trim “\(saveFeatureName ?? "take")”"
-        case .clip(let clip): return "Edit “\(model.displayName(of: clip))”"
+        case .take: return saveFeatureName ?? "New take"
+        case .clip(let clip): return model.displayName(of: clip)
         }
     }
 
@@ -358,26 +487,14 @@ struct EditorView: View {
         return model.currentProject?.name ?? "clips"
     }
 
-    private var destination: URL? {
-        switch source {
-        case .clip(let clip): return clip.url
-        case .take: return saveFeatureName.map { model.outputURL(featureName: $0, projectName: takeProjectName) }
-        }
-    }
-
     private var destinationText: String? {
-        guard let url = destination else { return nil }
-        let path = "monkeysee › \(url.deletingLastPathComponent().lastPathComponent) › \(url.lastPathComponent)"
-        if case .take = source, FileManager.default.fileExists(atPath: url.path) {
-            return "Saves to \(path) in Files, replacing the clip there."
+        guard case .take = source, let name = saveFeatureName else { return nil }
+        let url = model.outputURL(featureName: name, projectName: takeProjectName)
+        let file = url.lastPathComponent
+        if FileManager.default.fileExists(atPath: url.path) {
+            return "Saving replaces \(file)."
         }
-        return "Saves to \(path) in Files."
-    }
-
-    /// A clip with an original and nothing changed has nothing to save.
-    private var isUnchangedClip: Bool {
-        if case .clip(let clip) = source, clip.original != nil { return edit == savedEdit }
-        return false
+        return "Saves as \(file) in Files."
     }
 
     private var discardTitle: String {
@@ -387,7 +504,7 @@ struct EditorView: View {
 
     private var discardButton: String {
         if case .clip = source { return "Delete clip" }
-        return "Discard"
+        return "Discard take"
     }
 
     private var discardMessage: String {
@@ -395,29 +512,41 @@ struct EditorView: View {
         return "The recording is deleted."
     }
 
-    // MARK: Editing
+    // MARK: Keyboard
 
-    /// Adds a caption at the playhead (or where it's playing), or counts up
-    /// the last one when a modifier is tapped again.
-    private func addCaption(_ caps: [String], count: Int) {
-        guard duration > 0, !saving else { return }
-        let now = playback.now
-        if count > 1, let id = lastCaptionID,
-           let i = edit.captions.firstIndex(where: { $0.id == id }), edit.captions[i].caps == caps {
-            edit.captions[i].count = count
-            edit.captions[i].end = max(edit.captions[i].end, min(duration, now + KeyCaption.defaultLength))
-            return
-        }
-        let start = min(max(0, now), max(0, duration - CaptionTrack.minimumLength))
-        let caption = KeyCaption(start: start, end: min(duration, start + KeyCaption.defaultLength),
-                                 caps: caps, count: count)
-        edit.captions.append(caption)
-        lastCaptionID = caption.id
-        if !playback.isPlaying { selectedCaption = caption.id }
+    /// An editor shortcut, or none while keys are being captured, so the
+    /// keys go to the caption instead.
+    private func shortcut(_ key: KeyEquivalent, _ modifiers: EventModifiers = []) -> KeyboardShortcut? {
+        capturingKeys ? nil : KeyboardShortcut(key, modifiers: modifiers)
     }
 
-    /// Adds a one-second cut starting at the white playhead line, or picks
-    /// the cut the line is already in.
+    private func updateListening() {
+        keys.paused = !capturingKeys || keyEntry != nil || saving
+    }
+
+    // MARK: Editing
+
+    private func scrub(to seconds: Double) {
+        playback.scrub(to: seconds.clamped(0, duration))
+    }
+
+    private func deselect() {
+        selectedCut = nil
+        selectedCaption = nil
+    }
+
+    private func removeSelection() {
+        if let id = selectedCut {
+            edit.cuts.removeAll { $0.id == id }
+        }
+        if let id = selectedCaption {
+            edit.captions.removeAll { $0.id == id }
+        }
+        deselect()
+    }
+
+    /// Adds a one-second cut starting at the playhead, or picks the cut
+    /// the playhead is already in.
     private func addCut() {
         let minimum = TrimBar.minimumCut
         var start = playback.time
@@ -432,6 +561,87 @@ struct EditorView: View {
         guard cut.end - cut.start >= minimum else { return }
         edit.cuts.append(cut)
         selectedCut = cut.id
+    }
+
+    /// Adds a caption at the playhead (or where it's playing), or counts up
+    /// the last one when a modifier is tapped again.
+    private func addCaption(_ caps: [String], count: Int) {
+        guard ready else { return }
+        let now = playback.now
+        if count > 1, let id = lastCaptionID,
+           let i = edit.captions.firstIndex(where: { $0.id == id }), edit.captions[i].caps == caps {
+            edit.captions[i].count = count
+            edit.captions[i].end = max(edit.captions[i].end, min(duration, now + KeyCaption.defaultLength))
+            return
+        }
+        let start = now.clamped(0, max(0, duration - CaptionTrack.minimumLength))
+        let caption = KeyCaption(start: start, end: min(duration, start + KeyCaption.defaultLength),
+                                 caps: caps, count: count)
+        edit.captions.append(caption)
+        lastCaptionID = caption.id
+        if !playback.isPlaying { selectedCaption = caption.id }
+    }
+
+    private func editChanged(from old: ClipEdit, to new: ClipEdit) {
+        playback.apply(new)
+        if model.editorHasChanges != hasChanges { model.editorHasChanges = hasChanges }
+        if let id = selectedCut, !new.cuts.contains(where: { $0.id == id }) { selectedCut = nil }
+        if let id = selectedCaption, !new.captions.contains(where: { $0.id == id }) { selectedCaption = nil }
+
+        if let target = historyTarget, target == new {
+            historyTarget = nil
+            return
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastChange) > Self.coalesceSeconds {
+            undoStack.append(old)
+            if undoStack.count > 200 { undoStack.removeFirst() }
+            redoStack.removeAll()
+        }
+        lastChange = now
+    }
+
+    private func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(edit)
+        historyTarget = previous
+        lastChange = .distantPast
+        edit = previous
+    }
+
+    private func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(edit)
+        historyTarget = next
+        lastChange = .distantPast
+        edit = next
+    }
+
+    private func revert() {
+        guard let saved = savedEdit, saved != edit else { return }
+        undoStack.append(edit)
+        redoStack.removeAll()
+        historyTarget = saved
+        lastChange = .distantPast
+        edit = saved
+    }
+
+    @ViewBuilder
+    private func keyEntrySheet(_ entry: KeyEntry) -> some View {
+        switch entry {
+        case .add:
+            KeyEntrySheet(title: "Add keys", initial: []) { caps in
+                addCaption(caps, count: 0)
+            }
+        case .change(let id):
+            KeyEntrySheet(title: "Change keys",
+                          initial: edit.captions.first(where: { $0.id == id })?.caps ?? []) { caps in
+                if let i = edit.captions.firstIndex(where: { $0.id == id }) {
+                    edit.captions[i].caps = caps
+                    edit.captions[i].count = 0
+                }
+            }
+        }
     }
 
     // MARK: Loading and saving
@@ -454,6 +664,7 @@ struct EditorView: View {
             initial = stored.clamped(to: seconds)
         }
         duration = seconds
+        historyTarget = initial
         edit = initial
         savedEdit = initial
         playback.apply(initial)
@@ -462,8 +673,8 @@ struct EditorView: View {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 180, height: 180)
-        let count = 10
+        generator.maximumSize = CGSize(width: 200, height: 200)
+        let count = 16
         var images: [UIImage] = []
         for i in 0..<count {
             let time = CMTime(seconds: seconds * (Double(i) + 0.5) / Double(count), preferredTimescale: 600)
@@ -475,7 +686,8 @@ struct EditorView: View {
     }
 
     private func save() {
-        guard let featureName = saveFeatureName else { return }
+        guard canSave, let featureName = saveFeatureName else { return }
+        capturingKeys = false
         playback.release()
         saving = true
         message = nil
@@ -490,12 +702,15 @@ struct EditorView: View {
                     try await model.save(take, edit: edit, featureName: featureName, projectName: project, scale: scale)
                 case .clip(let clip):
                     try await model.save(clip, edit: edit, scale: scale)
+                    savedEdit = self.edit
+                    model.editorHasChanges = hasChanges
+                    playback.reload()
                 }
             } catch {
                 message = "Couldn't save the clip: \(error.localizedDescription)"
-                saving = false
                 playback.reload()
             }
+            saving = false
         }
     }
 
@@ -507,11 +722,6 @@ struct EditorView: View {
         }
     }
 
-    private func close() {
-        playback.release()
-        model.activeSheet = nil
-    }
-
     static func format(_ seconds: Double) -> String {
         let total = max(0, seconds)
         let whole = Int(total)
@@ -520,120 +730,15 @@ struct EditorView: View {
     }
 }
 
-/// The player in the editor. It plays only between the trim handles and
-/// jumps over the cuts, so playback shows the clip as it will be saved.
-final class Playback: ObservableObject {
-    let url: URL
-    let player = AVPlayer()
-    /// The current position, in seconds of the original.
-    @Published private(set) var time: Double = 0
-    @Published private(set) var isPlaying = false
+/// Lets a view pick its label style at run time.
+struct AnyLabelStyle: LabelStyle {
+    private let make: (Configuration) -> AnyView
 
-    /// Where the player is right now: the live time while playing, or
-    /// the frame scrubbed to while paused.
-    var now: Double {
-        let t = player.currentTime().seconds
-        return player.rate != 0 && t.isFinite ? t : time
+    init<S: LabelStyle>(_ style: S) {
+        make = { AnyView(style.makeBody(configuration: $0)) }
     }
 
-    private var edit = ClipEdit(start: 0, end: 0)
-    private var periodicObserver: Any?
-    private var boundaryObserver: Any?
-    private var endObserver: NSObjectProtocol?
-    private var statusObservation: NSKeyValueObservation?
-
-    init(url: URL) {
-        self.url = url
-        player.actionAtItemEnd = .pause
-        periodicObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 15),
-                                                          queue: .main) { [weak self] t in
-            guard let self, t.seconds.isFinite else { return }
-            self.time = t.seconds
-        }
-        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            let playing = player.timeControlStatus != .paused
-            DispatchQueue.main.async { self?.isPlaying = playing }
-        }
-        reload()
-    }
-
-    deinit {
-        if let periodicObserver { player.removeTimeObserver(periodicObserver) }
-        if let boundaryObserver { player.removeTimeObserver(boundaryObserver) }
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-    }
-
-    /// Opens the video again, for example after a failed save.
-    func reload() {
-        let item = AVPlayerItem(url: url)
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
-                                                             object: item, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.scrub(to: self.edit.start)
-        }
-        player.replaceCurrentItem(with: item)
-        apply(edit)
-    }
-
-    /// Lets go of the file so it can be moved or deleted.
-    func release() {
-        player.pause()
-        player.replaceCurrentItem(with: nil)
-    }
-
-    /// Follows the trim and cuts: stops at the end handle and jumps over
-    /// each cut while playing.
-    func apply(_ edit: ClipEdit) {
-        self.edit = edit
-        if edit.end > edit.start {
-            player.currentItem?.forwardPlaybackEndTime = CMTime(seconds: edit.end, preferredTimescale: 600)
-        }
-        if let boundaryObserver {
-            player.removeTimeObserver(boundaryObserver)
-            self.boundaryObserver = nil
-        }
-        let gaps = edit.removedInside
-        if !gaps.isEmpty {
-            let times = gaps.map { NSValue(time: CMTime(seconds: $0.lowerBound, preferredTimescale: 600)) }
-            boundaryObserver = player.addBoundaryTimeObserver(forTimes: times, queue: .main) { [weak self] in
-                self?.skipGap()
-            }
-        }
-    }
-
-    private func skipGap() {
-        guard player.rate != 0 else { return }
-        let now = player.currentTime().seconds
-        guard let gap = edit.removedInside.first(where: { $0.lowerBound - 0.1 <= now && now < $0.upperBound }) else { return }
-        player.seek(to: CMTime(seconds: gap.upperBound, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-
-    func togglePlay() {
-        if player.rate != 0 {
-            player.pause()
-            return
-        }
-        var from = player.currentTime().seconds
-        if !from.isFinite || from < edit.start || from >= edit.end - 0.05 {
-            from = edit.start
-        }
-        // Starting inside a cut plays from the end of the cut.
-        if let gap = edit.removedInside.first(where: { $0.contains(from) }) {
-            from = gap.upperBound
-        }
-        player.seek(to: CMTime(seconds: from, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async { self?.player.play() }
-        }
-    }
-
-    /// Shows the frame at `seconds` without playing.
-    func scrub(to seconds: Double) {
-        player.pause()
-        time = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero)
+    func makeBody(configuration: Configuration) -> some View {
+        make(configuration)
     }
 }

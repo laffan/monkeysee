@@ -57,56 +57,76 @@ the same way in both targets.
 
 ## Using it
 
+The window is split like the Mac app: projects and features in a sidebar
+on the left, and the editor filling the rest. On iPhone the sidebar is
+the first screen and the editor opens over it.
+
 - **Projects.** One project per app you film, each with its own
-  features. The folder button at the top left switches, adds, renames and
-  deletes projects.
+  features. The folder button at the top of the sidebar switches, adds,
+  renames and deletes projects.
 - **Features.** Type a name under the list and press Done. Tap a feature
-  to record it. Touch and hold for Rename (and Edit clip and Share clip
-  once there is one); Edit at the top right reorders and deletes. A film
-  button means the feature already has a saved clip; tap it to edit it.
-- **Recording.** Tapping a feature opens a sheet with Start broadcast.
-  That opens iOS's own broadcast sheet with monkeysee picked; tap Start
-  Broadcast there and iOS counts down 3, 2, 1. Then switch to the app
-  you're filming and show the feature.
+  to open it in the editor: its new take if one is waiting, otherwise its
+  saved clip, otherwise a Record button. Touch and hold for Record,
+  Rename, Share clip and Delete clip; Edit at the top right reorders and
+  deletes features. "New take to trim" and the film icon show where each
+  feature stands.
+- **Recording.** The red button on a feature's row (or Record in the
+  editor) opens a sheet with Start broadcast. That opens iOS's own
+  broadcast sheet with monkeysee picked; tap Start Broadcast there and
+  iOS counts down 3, 2, 1. Then switch to the app you're filming and show
+  the feature.
 - **Countdown.** The first 3 seconds of the broadcast (0 to 10, set at
-  the bottom of the list) are left out of the take, so switching apps
+  the bottom of the sidebar) are left out of the take, so switching apps
   isn't in it. It's the iOS version of the Mac app's countdown.
 - **Stopping.** Tap the red indicator at the top of the screen (or the
   record button in Control Center) and stop the broadcast, or come back
   to monkeysee and press Stop. Stop in monkeysee ends the broadcast, and
-  iOS shows an alert saying it stopped; that's expected.
-- **Trimming.** When the take is finished it opens for trimming: drag the
-  yellow handles to cut the start and end (the frame you're on shows in
-  the player), play it back, then Save. Discard deletes the take. A take
-  that wasn't trimmed yet is listed under "Takes to trim", so closing the
-  app doesn't lose it.
-- **Cutting out the middle.** Drag on the filmstrip to move the white
-  playhead, then tap Cut: a red one-second part starting there is left
-  out of the clip. Drag its white handles to set where it starts and
-  ends; tap another red part to pick that one, or Remove cut to put the
-  part back. Playback jumps over the cuts, so it plays the clip as it
-  will be saved. The length shown in the middle is the clip's length
-  after the cuts.
+  iOS shows an alert saying it stopped; that's expected. The finished
+  take opens in the editor.
+
+### The editor
+
+The video plays at the top, without the system controls (tap it to play
+or pause). Under it are the transport, a time ruler, the trim bar and the
+Keys track. Playback stays between the trim handles and jumps over cuts,
+so it plays the clip as it will be saved; "Clip" next to the time is its
+length after the cuts.
+
+- **Trim.** Drag the yellow handles. The frame you're on shows above.
+- **Cut out the middle.** Move the white playhead (drag on the ruler or
+  the filmstrip, or step a frame with the arrows), then Cut: a red
+  one-second part starting there is left out. Drag its white handles to
+  set where it starts and ends, or Remove cut to put it back.
 - **Key captions.** iOS doesn't let an app see keys pressed in other
-  apps, so keys are added in the editor instead. With a hardware
-  keyboard connected (iPad keyboard, Magic Keyboard, Bluetooth), press
-  the shortcut you used: it's added at the white line, or where the clip
-  is while it plays, so you can play the take and press along. Without
-  a keyboard, Keys picks the modifiers and key by tapping. It shows the
-  same keys as the Mac app and agent mode (shortcuts with ⌘ ⌃ ⌥, keys
-  like ↩ esc and the arrows, and a modifier tapped on its own, "Shift
-  × 2"), in the same pill near the bottom. Each caption is a block on
-  the Keys track under the trim bar: drag it to move it, tap it and drag
-  its white handles to change how long it shows, or Change and Remove.
-  The player shows the caption at the white line, and Save draws it into
-  the clip. A caption over a cut is shortened by the cut.
-- **Clips.** Saved clips of the current project are listed under Clips.
-  Tap one to watch it again and change its trim and cuts, then Save to
-  export it again; what was trimmed or cut before is still there to bring
-  back. Touch and hold to share or delete it.
-- **Broadcasts started elsewhere.** A broadcast started from Control
-  Center without picking a feature first still records; the trim screen
-  asks which feature to save it as.
+  apps, so keys are added here. With a hardware keyboard connected (iPad
+  keyboard, Magic Keyboard, Bluetooth), turn on Capture keys and press
+  the shortcuts you used: each is added at the playhead, or where the
+  clip is while it plays, so you can play the take and press along.
+  Without a keyboard, Add keys picks the modifiers and key by tapping.
+  They show the same keys as the Mac app and agent mode (shortcuts with
+  ⌘ ⌃ ⌥, keys like ↩ esc and the arrows, and a modifier tapped on its
+  own, "Shift × 2"), in the same pill near the bottom. Each caption is a
+  block on the Keys track: drag it to move it, tap it and drag its white
+  handles to change how long it shows, or Change keys and Remove. A
+  caption over a cut is shortened by the cut.
+- **Undo.** The arrows at the right undo and redo trims, cuts and keys;
+  a drag counts as one step. Revert to saved (in the ⋯ menu) goes back to
+  the clip as it was saved.
+- **Save.** Exports the clip with the captions drawn in. A take becomes
+  the feature's clip; a saved clip is exported again. Discard take (the
+  trash button) deletes a take; Delete clip in the ⋯ menu deletes a clip
+  and its original. Switching to another feature with unsaved changes
+  asks first.
+- **Keyboard.** Space plays and pauses, ← → step a frame, ⌘← ⌘→ go to
+  the trim's start and end, ⌘B cuts, ⌫ removes the picked cut or
+  caption, esc lets go of it, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves, ⇧⌘K
+  turns on Capture keys. While keys are captured, these shortcuts become
+  captions instead (space still plays); tap Capturing keys to stop.
+- **Other takes and clips.** Takes without a feature (a broadcast
+  started from Control Center), older takes of a feature and takes of
+  other projects are under "Takes to trim"; the editor asks which feature
+  to save such a take as. Clips in the project's folder that no feature
+  has (after a rename, say) are under "Other clips".
 
 ## Defaults
 
@@ -114,7 +134,7 @@ the same way in both targets.
   On My iPhone (or iPad) > monkeysee > `<project>` > `<feature>.mp4`,
   with names lowercased and dashed like the Mac app ("Focus Modes"
   becomes `focus-modes.mp4`). An older clip with the same name is
-  replaced; the trim screen says so first.
+  replaced; the editor says so first.
 - Each clip's untrimmed take and its trim and cuts are kept out of sight
   in the app's Application Support folder (`Originals/<project>/`), so
   the clip can be edited again. They take as much space as the takes
@@ -149,7 +169,7 @@ Projects, features and the countdown are kept in the app's preferences.
    it posts Darwin notifications when a take starts and finishes. Stop in
    the app posts one back, and the extension finishes the file and ends
    the broadcast.
-4. The app lists the finished takes, opens the newest for trimming, and
+4. The app lists the finished takes, opens the newest in the editor, and
    exports the kept parts to Documents. When it's saved, the take moves
    to `Originals/` as the clip's original, with the trim and cuts beside
    it as JSON; when it's discarded, it's deleted.
@@ -183,10 +203,12 @@ first device run, check:
 MonkeySee/                    the app (SwiftUI)
   MonkeySeeApp.swift          start-up; looks for new takes when the app comes back
   AppModel.swift              projects, features, settings, takes, saving
-  RootView.swift              the main list (the Mac sidebar's counterpart)
   RecordView.swift            the sheet with Start broadcast and Stop
   BroadcastButton.swift       wraps the system broadcast picker
-  EditorView.swift            player, trim bar, cuts, key captions, Save, Discard and Delete
+  RootView.swift              the sidebar and the editor side by side
+  EditorView.swift            the editor: stage, transport, timeline, undo, Save
+  Playback.swift              the player that follows the trim and skips cuts
+  TimeRuler.swift             seconds along the top of the timeline
   TrimBar.swift               the filmstrip with the yellow handles and red cuts
   CaptionTrack.swift          the Keys track under the trim bar
   KeyCaptions.swift           keyboard listener, the caption pill, the Keys sheet

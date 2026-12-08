@@ -38,7 +38,7 @@ struct RecordView: View {
                 step(3, "Show the feature. Stop from the red indicator at the top of the screen, from Control Center, or back here.")
             }
             BroadcastButton()
-            Text("The whole screen is recorded, including the status bar. Trim the start and end afterwards.")
+            Text("The whole screen is recorded, including the status bar. Trim, cut and add keys afterwards.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -59,7 +59,7 @@ struct RecordView: View {
             .buttonStyle(.borderedProminent)
             .tint(.red)
             .controlSize(.large)
-            Text("When the take is finished it opens here for trimming.")
+            Text("When the take is finished it opens in the editor.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

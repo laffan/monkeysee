@@ -32,30 +32,69 @@ struct Take: Identifiable, Equatable {
     }
 }
 
-/// What's shown over the main list.
+/// What's shown over everything: the record sheet.
 enum ActiveSheet: Identifiable, Equatable {
     case record(Feature)
-    /// A new take, to trim and save for the first time.
-    case review(Take)
-    /// A saved clip, to watch again and change its trim and cuts.
-    case edit(SavedClip)
 
     var id: String {
         switch self {
         case .record(let feature): return "record-\(feature.id)"
-        case .review(let take): return "review-\(take.id)"
-        case .edit(let clip): return "edit-\(clip.id)"
         }
     }
 }
 
+/// A row picked in the sidebar.
+enum SidebarItem: Hashable {
+    case feature(UUID)
+    case take(UUID)
+    case clip(URL)
+}
+
+/// What the editor opens: a new take to trim and save for the first
+/// time, or a saved clip to change.
+enum EditorSource: Equatable {
+    case take(Take)
+    case clip(SavedClip)
+
+    /// Changes when the editor has to start over, for example when a clip
+    /// saved before originals were kept gets its original.
+    var key: String {
+        switch self {
+        case .take(let take): return "take-\(take.id)-\(take.interrupted)"
+        case .clip(let clip): return "clip-\(clip.url.path)-\(clip.original != nil)"
+        }
+    }
+}
+
+/// What the main area shows for the sidebar's selection.
+enum Detail: Equatable {
+    /// Nothing picked.
+    case nothing
+    /// A feature with no take or clip yet.
+    case feature(Feature)
+    case editor(EditorSource)
+}
+
 final class AppModel: ObservableObject {
     @Published var projects: [Project] { didSet { save() } }
-    @Published var selectedProjectID: UUID? { didSet { save(); refreshClips() } }
+    @Published var selectedProjectID: UUID? {
+        didSet {
+            save()
+            if selectedProjectID != oldValue { selection = nil }
+            refreshClips()
+        }
+    }
     /// Seconds left out at the start of each take, to switch apps.
     @Published var countdownSeconds: Int { didSet { save() } }
 
     @Published var activeSheet: ActiveSheet?
+    /// The sidebar row being edited or looked at.
+    @Published var selection: SidebarItem?
+    /// The editor has a trim, cut or caption that isn't saved. The sidebar
+    /// asks before switching away.
+    @Published var editorHasChanges = false
+    /// A short note shown over the editor, like "Saved".
+    @Published var toast: String?
     /// When the broadcast being recorded now started, if one is.
     @Published var liveSince: Date?
     @Published var takes: [Take] = []
@@ -63,6 +102,7 @@ final class AppModel: ObservableObject {
     @Published var savedClips: [SavedClip] = []
     @Published var status: String?
     @Published var lastSaved: URL?
+    private var toastWork: DispatchWorkItem?
 
     var sharedFolderAvailable: Bool { Handoff.takesFolder != nil }
 
@@ -202,8 +242,19 @@ final class AppModel: ObservableObject {
 
     /// The saved clip for a feature of the current project, if there is one.
     func savedClip(for feature: Feature) -> SavedClip? {
-        let url = outputURL(featureName: feature.name, projectName: currentProject?.name ?? "clips")
-        return savedClips.first { $0.url.standardizedFileURL == url.standardizedFileURL }
+        clip(at: outputURL(featureName: feature.name, projectName: currentProject?.name ?? "clips"))
+    }
+
+    func clip(at url: URL) -> SavedClip? {
+        let path = url.standardizedFileURL.path
+        return savedClips.first { $0.url.standardizedFileURL.path == path }
+    }
+
+    /// Saved clips of this project that no feature has (renamed or deleted
+    /// features, or ones made on another device).
+    var otherClips: [SavedClip] {
+        let names = Set(features.map { slugify($0.name) })
+        return savedClips.filter { !names.contains($0.name) }
     }
 
     /// A clip's feature name as typed, if a feature of this project has it.
@@ -217,7 +268,60 @@ final class AppModel: ObservableObject {
     }
 
     func edit(_ clip: SavedClip) {
-        activeSheet = .edit(clip)
+        selection = .clip(clip.url)
+    }
+
+    // MARK: Selection
+
+    /// The newest take waiting for a feature, if any.
+    func pendingTake(for feature: Feature) -> Take? {
+        takes.last { $0.manifest.featureID == feature.id }
+    }
+
+    /// Takes that no feature of this project shows: untitled ones, older
+    /// takes of a feature, and takes of other projects.
+    var otherTakes: [Take] {
+        let shown = Set(features.compactMap { pendingTake(for: $0)?.id })
+        return takes.filter { !shown.contains($0.id) }
+    }
+
+    /// What the main area shows for the selection. A feature shows its
+    /// newest waiting take first, then its saved clip.
+    var detail: Detail {
+        switch selection {
+        case nil:
+            return .nothing
+        case .feature(let id):
+            guard let feature = features.first(where: { $0.id == id }) else { return .nothing }
+            if let take = pendingTake(for: feature) { return .editor(.take(take)) }
+            if let clip = savedClip(for: feature) { return .editor(.clip(clip)) }
+            return .feature(feature)
+        case .take(let id):
+            guard let take = takes.first(where: { $0.id == id }) else { return .nothing }
+            return .editor(.take(take))
+        case .clip(let url):
+            guard let clip = clip(at: url) else { return .nothing }
+            return .editor(.clip(clip))
+        }
+    }
+
+    /// The sidebar row that shows a take: its feature, when this project
+    /// has it and it's the feature's newest take, or the take itself.
+    func sidebarItem(for take: Take) -> SidebarItem {
+        if let id = take.manifest.featureID,
+           let feature = features.first(where: { $0.id == id }),
+           pendingTake(for: feature)?.id == take.id {
+            return .feature(id)
+        }
+        return .take(take.id)
+    }
+
+    func showToast(_ text: String) {
+        toastWork?.cancel()
+        toast = text
+        let work = DispatchWorkItem { [weak self] in self?.toast = nil }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 
     // MARK: Recording
@@ -251,12 +355,13 @@ final class AppModel: ObservableObject {
     // MARK: Takes
 
     func review(_ take: Take) {
-        activeSheet = .review(take)
+        selection = sidebarItem(for: take)
     }
 
     /// Reads the broadcast state and the takes in the shared folder. A take
     /// that appears while the app is open (or since it was last open) is
-    /// opened for review, like the Mac app's trim window.
+    /// opened in the editor, like the Mac app's trim window, unless the
+    /// editor has unsaved changes.
     func refresh() {
         refreshClips()
         let live = Handoff.liveTakeID
@@ -309,11 +414,11 @@ final class AppModel: ObservableObject {
         seenTakeIDs.formUnion(found.map(\.id))
         defer { scannedOnce = true }
         guard scannedOnce, let newest = fresh.last else { return }
-        switch activeSheet {
-        case nil, .record:
-            activeSheet = .review(newest)
-        case .review, .edit:
-            break
+        if case .record = activeSheet { activeSheet = nil }
+        if editorHasChanges {
+            showToast("New take of “\(featureName(of: newest) ?? "untitled")” is waiting in the sidebar.")
+        } else {
+            selection = sidebarItem(for: newest)
         }
     }
 
@@ -325,6 +430,12 @@ final class AppModel: ObservableObject {
         let destination = outputURL(featureName: featureName, projectName: projectName)
         try await ClipLibrary.make(destination, from: take.videoURL, edit: edit, scale: scale)
         removeFiles(of: take)
+        editorHasChanges = false
+        if let id = take.manifest.featureID, features.contains(where: { $0.id == id }) {
+            selection = .feature(id)
+        } else {
+            selection = .clip(destination)
+        }
         finishedSaving(destination)
     }
 
@@ -333,28 +444,33 @@ final class AppModel: ObservableObject {
     @MainActor
     func save(_ clip: SavedClip, edit: ClipEdit, scale: CGFloat) async throws {
         try await ClipLibrary.make(clip.url, from: clip.sourceURL, edit: edit, scale: scale)
+        editorHasChanges = false
         finishedSaving(clip.url)
     }
 
     func delete(_ clip: SavedClip) {
         ClipLibrary.delete(clip)
-        if case .edit(let open) = activeSheet, open == clip { activeSheet = nil }
+        if case .clip(let url) = selection, url.standardizedFileURL.path == clip.url.standardizedFileURL.path {
+            selection = nil
+        }
+        editorHasChanges = false
         if lastSaved == clip.url { lastSaved = nil }
-        status = "Deleted \(clip.url.lastPathComponent)."
+        showToast("Deleted \(clip.url.lastPathComponent)")
         refreshClips()
     }
 
     private func finishedSaving(_ url: URL) {
         lastSaved = url
         status = nil
-        activeSheet = nil
         refresh()
+        showToast("Saved \(url.lastPathComponent) to Files")
     }
 
     func discard(_ take: Take) {
         removeFiles(of: take)
-        activeSheet = nil
-        status = "Take discarded."
+        if selection == .take(take.id) { selection = nil }
+        editorHasChanges = false
+        showToast("Take discarded")
         refresh()
     }
 

@@ -17,11 +17,12 @@ struct TrimBar: View {
     let playhead: Double
     /// The shortest clip the yellow handles allow, in seconds.
     var minimumLength: Double = 0.5
+    var barHeight: CGFloat = 56
     var onScrub: (Double) -> Void
 
     private var handleWidth: CGFloat { 18 }
     private var cutHandleWidth: CGFloat { 14 }
-    private var height: CGFloat { 56 }
+    private var height: CGFloat { barHeight }
 
     var body: some View {
         GeometryReader { geo in
@@ -166,6 +167,7 @@ struct TrimBar: View {
             .frame(width: handleWidth, height: height)
             .overlay(Image(systemName: systemImage).font(.headline).foregroundStyle(.black))
             .contentShape(Rectangle().inset(by: -10))
+            .hoverEffect(.highlight)
     }
 
     private func cutHandle(systemImage: String) -> some View {
@@ -174,6 +176,7 @@ struct TrimBar: View {
             .frame(width: cutHandleWidth, height: height)
             .overlay(Image(systemName: systemImage).font(.subheadline).foregroundStyle(.red))
             .contentShape(Rectangle().inset(by: -8))
+            .hoverEffect(.highlight)
     }
 
     private func drag(onChange: @escaping (CGFloat) -> Void) -> some Gesture {
