@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// The iOS counterpart of the Mac app's sidebar: projects, features,
-/// the countdown, and the takes waiting to be trimmed.
+/// the countdown, the takes waiting to be trimmed and the saved clips.
 struct RootView: View {
     @ObservedObject var model: AppModel
 
@@ -23,6 +23,7 @@ struct RootView: View {
                 statusSection
                 if !model.takes.isEmpty { takesSection }
                 featuresSection
+                if !model.savedClips.isEmpty { clipsSection }
                 settingsSection
             }
             .navigationTitle(model.currentProject?.name ?? "monkeysee")
@@ -36,7 +37,9 @@ struct RootView: View {
             case .record(let feature):
                 RecordView(model: model, feature: feature)
             case .review(let take):
-                ReviewView(model: model, take: take)
+                EditorView(model: model, source: .take(take))
+            case .edit(let clip):
+                EditorView(model: model, source: .clip(clip))
             }
         }
         .alert(projectPrompt == .new ? "New project" : "Rename project",
@@ -67,7 +70,7 @@ struct RootView: View {
                             isPresented: $confirmDeleteProject, titleVisibility: .visible) {
             Button("Delete project", role: .destructive) { model.deleteCurrentProject() }
         } message: {
-            Text("Its feature list is deleted. Clips already saved stay in Files.")
+            Text("Its feature list is deleted. Clips already saved stay in Files, but they can no longer be edited in monkeysee.")
         }
     }
 
@@ -157,25 +160,63 @@ struct RootView: View {
 
     private func featureRow(_ feature: Feature) -> some View {
         let clip = model.savedClip(for: feature)
-        return Button { model.record(feature) } label: {
-            HStack {
-                Image(systemName: "record.circle").foregroundStyle(.red)
-                Text(feature.name).foregroundStyle(.primary)
-                Spacer()
-                if clip != nil {
-                    Image(systemName: "film").foregroundStyle(.secondary)
+        return HStack {
+            Button { model.record(feature) } label: {
+                HStack {
+                    Image(systemName: "record.circle").foregroundStyle(.red)
+                    Text(feature.name).foregroundStyle(.primary)
+                    Spacer()
                 }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.liveSince != nil)
+            if let clip {
+                Button { model.edit(clip) } label: {
+                    Image(systemName: "film")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Edit the clip of \(feature.name)")
             }
         }
-        .disabled(model.liveSince != nil)
         .contextMenu {
             Button("Rename…") {
                 promptText = feature.name
                 renamingFeature = feature
             }
             if let clip {
-                ShareLink(item: clip) { Label("Share clip", systemImage: "square.and.arrow.up") }
+                Button { model.edit(clip) } label: { Label("Edit clip", systemImage: "film") }
+                ShareLink(item: clip.url) { Label("Share clip", systemImage: "square.and.arrow.up") }
             }
+        }
+    }
+
+    private var clipsSection: some View {
+        Section {
+            ForEach(model.savedClips) { clip in
+                Button { model.edit(clip) } label: {
+                    HStack {
+                        Image(systemName: "film").foregroundStyle(.secondary)
+                        Text(model.displayName(of: clip)).foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .disabled(model.liveSince != nil)
+                .contextMenu {
+                    Button { model.edit(clip) } label: { Label("Edit", systemImage: "scissors") }
+                    ShareLink(item: clip.url) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Button(role: .destructive) { model.delete(clip) } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+            }
+        } header: {
+            Text("Clips")
+        } footer: {
+            Text("Tap a clip to watch it and change its trim or cuts.")
         }
     }
 

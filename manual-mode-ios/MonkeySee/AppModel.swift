@@ -35,19 +35,23 @@ struct Take: Identifiable, Equatable {
 /// What's shown over the main list.
 enum ActiveSheet: Identifiable, Equatable {
     case record(Feature)
+    /// A new take, to trim and save for the first time.
     case review(Take)
+    /// A saved clip, to watch again and change its trim and cuts.
+    case edit(SavedClip)
 
     var id: String {
         switch self {
         case .record(let feature): return "record-\(feature.id)"
         case .review(let take): return "review-\(take.id)"
+        case .edit(let clip): return "edit-\(clip.id)"
         }
     }
 }
 
 final class AppModel: ObservableObject {
     @Published var projects: [Project] { didSet { save() } }
-    @Published var selectedProjectID: UUID? { didSet { save() } }
+    @Published var selectedProjectID: UUID? { didSet { save(); refreshClips() } }
     /// Seconds left out at the start of each take, to switch apps.
     @Published var countdownSeconds: Int { didSet { save() } }
 
@@ -55,6 +59,8 @@ final class AppModel: ObservableObject {
     /// When the broadcast being recorded now started, if one is.
     @Published var liveSince: Date?
     @Published var takes: [Take] = []
+    /// The current project's saved clips.
+    @Published var savedClips: [SavedClip] = []
     @Published var status: String?
     @Published var lastSaved: URL?
 
@@ -186,22 +192,32 @@ final class AppModel: ObservableObject {
 
     // MARK: Clips
 
-    static var clipsFolder: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
-
     /// Documents/<project>/<feature>.mp4, which the Files app shows under
     /// On My iPhone (or iPad) > monkeysee.
     func outputURL(featureName: String, projectName: String) -> URL {
-        Self.clipsFolder
+        ClipLibrary.documents
             .appendingPathComponent(slugify(projectName), isDirectory: true)
             .appendingPathComponent(slugify(featureName) + ".mp4")
     }
 
     /// The saved clip for a feature of the current project, if there is one.
-    func savedClip(for feature: Feature) -> URL? {
+    func savedClip(for feature: Feature) -> SavedClip? {
         let url = outputURL(featureName: feature.name, projectName: currentProject?.name ?? "clips")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return savedClips.first { $0.url.standardizedFileURL == url.standardizedFileURL }
+    }
+
+    /// A clip's feature name as typed, if a feature of this project has it.
+    func displayName(of clip: SavedClip) -> String {
+        features.first { slugify($0.name) == clip.name }?.name ?? clip.name
+    }
+
+    func refreshClips() {
+        let clips = ClipLibrary.clips(inProject: currentProject?.name ?? "clips")
+        if clips != savedClips { savedClips = clips }
+    }
+
+    func edit(_ clip: SavedClip) {
+        activeSheet = .edit(clip)
     }
 
     // MARK: Recording
@@ -242,6 +258,7 @@ final class AppModel: ObservableObject {
     /// that appears while the app is open (or since it was last open) is
     /// opened for review, like the Mac app's trim window.
     func refresh() {
+        refreshClips()
         let live = Handoff.liveTakeID
         guard let folder = Handoff.takesFolder else {
             liveSince = nil
@@ -295,32 +312,42 @@ final class AppModel: ObservableObject {
         switch activeSheet {
         case nil, .record:
             activeSheet = .review(newest)
-        case .review:
+        case .review, .edit:
             break
         }
     }
 
-    /// Exports the chosen part of the take as the feature's clip and removes
-    /// the take. An older clip with the same name is replaced.
+    /// Exports the kept parts of a new take as the feature's clip. The take
+    /// becomes the clip's original, so the edit can be changed later. An
+    /// older clip with the same name is replaced, original and all.
     @MainActor
-    func save(_ take: Take, range: CMTimeRange, featureName: String, projectName: String) async throws -> URL {
+    func save(_ take: Take, edit: ClipEdit, featureName: String, projectName: String) async throws {
         let destination = outputURL(featureName: featureName, projectName: projectName)
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("monkeysee-\(UUID().uuidString).mp4")
-        try await ClipExporter.export(source: take.videoURL, range: range, to: temp)
-
-        let fm = FileManager.default
-        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: destination.path) {
-            try fm.removeItem(at: destination)
-        }
-        try fm.moveItem(at: temp, to: destination)
+        try await ClipLibrary.make(destination, from: take.videoURL, edit: edit)
         removeFiles(of: take)
-        lastSaved = destination
+        finishedSaving(destination)
+    }
+
+    /// Exports a saved clip again from its original with a changed edit.
+    @MainActor
+    func save(_ clip: SavedClip, edit: ClipEdit) async throws {
+        try await ClipLibrary.make(clip.url, from: clip.sourceURL, edit: edit)
+        finishedSaving(clip.url)
+    }
+
+    func delete(_ clip: SavedClip) {
+        ClipLibrary.delete(clip)
+        if case .edit(let open) = activeSheet, open == clip { activeSheet = nil }
+        if lastSaved == clip.url { lastSaved = nil }
+        status = "Deleted \(clip.url.lastPathComponent)."
+        refreshClips()
+    }
+
+    private func finishedSaving(_ url: URL) {
+        lastSaved = url
         status = nil
         activeSheet = nil
         refresh()
-        return destination
     }
 
     func discard(_ take: Take) {

@@ -1,7 +1,7 @@
 import AVFoundation
 
-/// Turns part of a take into the finished clip: an H.264 mp4 at a constant
-/// 30 fps, the right way up, at the screen's own pixel size.
+/// Turns the kept parts of a take into the finished clip: an H.264 mp4 at
+/// a constant 30 fps, the right way up, at the screen's own pixel size.
 ///
 /// Unlike the Mac app, every clip is exported, trimmed or not: the take
 /// from the broadcast extension has a variable frame rate and is stored
@@ -9,20 +9,29 @@ import AVFoundation
 enum ClipExporter {
     static let fps: Int32 = 30
 
-    static func export(source: URL, range: CMTimeRange, to output: URL) async throws {
+    static func export(source: URL, segments: [CMTimeRange], to output: URL) async throws {
         let asset = AVURLAsset(url: source)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw Handoff.error("The take has no video in it.")
         }
-        let (naturalSize, transform) = try await track.load(.naturalSize, .preferredTransform)
+        let (naturalSize, transform, trackRange) = try await track.load(.naturalSize, .preferredTransform, .timeRange)
 
-        // A composition holding just the chosen range, starting at zero.
+        // A composition holding the kept parts back to back, from zero.
         let composition = AVMutableComposition()
         guard let compositionTrack = composition.addMutableTrack(withMediaType: .video,
                                                                  preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw Handoff.error("The clip couldn't be put together.")
         }
-        try compositionTrack.insertTimeRange(range, of: track, at: .zero)
+        var cursor = CMTime.zero
+        for segment in segments {
+            let range = CMTimeRangeGetIntersection(segment, otherRange: trackRange)
+            guard range.duration.seconds > 0 else { continue }
+            try compositionTrack.insertTimeRange(range, of: track, at: cursor)
+            cursor = CMTimeAdd(cursor, range.duration)
+        }
+        guard cursor.seconds > 0 else {
+            throw Handoff.error("Nothing is left to save: the trim and cuts remove the whole take.")
+        }
 
         // Turn the frames upright and keep them at the origin.
         let box = CGRect(origin: .zero, size: naturalSize).applying(transform)

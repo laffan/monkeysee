@@ -3,8 +3,9 @@
 An iPhone and iPad app for recording feature clips by hand, the iOS
 version of the Mac app in `../manual-mode-macos`. You keep a list of
 features per app you film, tap one, start a screen broadcast, show the
-feature in the app, stop, then trim the clip and it's saved under the
-feature's name.
+feature in the app, stop, then trim the clip (and cut parts out of the
+middle) and it's saved under the feature's name. Saved clips can be
+opened again later to change the trim and cuts.
 
 iOS doesn't let one app record a frame over another, so where the Mac app
 records what's inside its frame, this one records the whole screen
@@ -60,9 +61,9 @@ the same way in both targets.
   features. The folder button at the top left switches, adds, renames and
   deletes projects.
 - **Features.** Type a name under the list and press Done. Tap a feature
-  to record it. Touch and hold for Rename (and Share clip once there is
-  one); Edit at the top right reorders and deletes. A film icon means the
-  feature already has a saved clip.
+  to record it. Touch and hold for Rename (and Edit clip and Share clip
+  once there is one); Edit at the top right reorders and deletes. A film
+  button means the feature already has a saved clip; tap it to edit it.
 - **Recording.** Tapping a feature opens a sheet with Start broadcast.
   That opens iOS's own broadcast sheet with monkeysee picked; tap Start
   Broadcast there and iOS counts down 3, 2, 1. Then switch to the app
@@ -79,6 +80,17 @@ the same way in both targets.
   the player), play it back, then Save. Discard deletes the take. A take
   that wasn't trimmed yet is listed under "Takes to trim", so closing the
   app doesn't lose it.
+- **Cutting out the middle.** Drag on the filmstrip to move the white
+  playhead, then tap Cut: a red one-second part starting there is left
+  out of the clip. Drag its white handles to set where it starts and
+  ends; tap another red part to pick that one, or Remove cut to put the
+  part back. Playback jumps over the cuts, so it plays the clip as it
+  will be saved. The length shown in the middle is the clip's length
+  after the cuts.
+- **Clips.** Saved clips of the current project are listed under Clips.
+  Tap one to watch it again and change its trim and cuts, then Save to
+  export it again; what was trimmed or cut before is still there to bring
+  back. Touch and hold to share or delete it.
 - **Broadcasts started elsewhere.** A broadcast started from Control
   Center without picking a feature first still records; the trim screen
   asks which feature to save it as.
@@ -90,6 +102,13 @@ the same way in both targets.
   with names lowercased and dashed like the Mac app ("Focus Modes"
   becomes `focus-modes.mp4`). An older clip with the same name is
   replaced; the trim screen says so first.
+- Each clip's untrimmed take and its trim and cuts are kept out of sight
+  in the app's Application Support folder (`Originals/<project>/`), so
+  the clip can be edited again. They take as much space as the takes
+  did. Deleting a clip in monkeysee deletes its original too; deleting it
+  in the Files app leaves the original behind until a clip with that name
+  is saved again. Clips saved before this change have no original, so
+  they're edited from the clip itself.
 - H.264 mp4, constant 30 fps, at the screen's own pixel size (for example
   1179 × 2556 on an iPhone 15 Pro, held upright). Turned the right way up
   for the way the device was held when the take started.
@@ -118,8 +137,9 @@ Projects, features and the countdown are kept in the app's preferences.
    the app posts one back, and the extension finishes the file and ends
    the broadcast.
 4. The app lists the finished takes, opens the newest for trimming, and
-   exports the chosen range to Documents. The take's files are deleted
-   once it's saved or discarded.
+   exports the kept parts to Documents. When it's saved, the take moves
+   to `Originals/` as the clip's original, with the trim and cuts beside
+   it as JSON; when it's discarded, it's deleted.
 
 ## Untested
 
@@ -145,9 +165,10 @@ MonkeySee/                    the app (SwiftUI)
   RootView.swift              the main list (the Mac sidebar's counterpart)
   RecordView.swift            the sheet with Start broadcast and Stop
   BroadcastButton.swift       wraps the system broadcast picker
-  ReviewView.swift            player, trim bar, Save and Discard
-  TrimBar.swift               the filmstrip with the two yellow handles
-  ClipExporter.swift          range to constant-30-fps H.264 mp4
+  EditorView.swift            player, trim bar, cuts, Save, Discard and Delete
+  TrimBar.swift               the filmstrip with the yellow handles and red cuts
+  ClipLibrary.swift           saved clips, their originals and edits
+  ClipExporter.swift          kept parts to constant-30-fps H.264 mp4
   Slug.swift                  file names, same as the Mac app
   Assets.xcassets/AppIcon     the Mac app's icon at 1024 × 1024
 Broadcast/                    the Broadcast Upload Extension
