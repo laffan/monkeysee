@@ -47,7 +47,9 @@ enum ClipExporter {
         export.outputFileType = .mp4
         export.videoComposition = video
         export.shouldOptimizeForNetworkUse = true
-        await export.export()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            export.exportAsynchronously { done.resume() }
+        }
         guard export.status == .completed else {
             throw export.error ?? Handoff.error("The clip couldn't be exported.")
         }

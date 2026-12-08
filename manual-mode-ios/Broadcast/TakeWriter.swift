@@ -34,13 +34,13 @@ final class TakeWriter {
 
     func append(_ buffer: CMSampleBuffer) {
         guard failure == nil,
-              buffer.isValid,
-              buffer.dataIsReady,
-              let pixels = buffer.imageBuffer else { return }
+              CMSampleBufferIsValid(buffer),
+              CMSampleBufferDataIsReady(buffer),
+              let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
         // The countdown: leave out the first seconds of the broadcast.
         guard Date().timeIntervalSince(started) >= skipSeconds else { return }
 
-        let time = buffer.presentationTimeStamp
+        let time = CMSampleBufferGetPresentationTimeStamp(buffer)
         guard time.isValid, time.isNumeric else { return }
         if lastTime.isValid, time <= lastTime { return }
 

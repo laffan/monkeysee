@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A strip of frames from the take with two yellow handles, like AVKit's
 /// trim bar on the Mac. Dragging a handle moves the start or end of the

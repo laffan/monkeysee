@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+import UIKit
 
 /// Plays a finished take with a trim bar under it. Save exports the part
 /// between the yellow handles as the feature's clip; Discard deletes the

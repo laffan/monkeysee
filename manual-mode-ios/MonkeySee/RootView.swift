@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The iOS counterpart of the Mac app's sidebar: projects, features,
 /// the countdown, and the takes waiting to be trimmed.
