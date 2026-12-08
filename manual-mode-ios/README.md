@@ -87,6 +87,19 @@ the same way in both targets.
   part back. Playback jumps over the cuts, so it plays the clip as it
   will be saved. The length shown in the middle is the clip's length
   after the cuts.
+- **Key captions.** iOS doesn't let an app see keys pressed in other
+  apps, so keys are added in the editor instead. With a hardware
+  keyboard connected (iPad keyboard, Magic Keyboard, Bluetooth), press
+  the shortcut you used: it's added at the white line, or where the clip
+  is while it plays, so you can play the take and press along. Without
+  a keyboard, Keys picks the modifiers and key by tapping. It shows the
+  same keys as the Mac app and agent mode (shortcuts with ⌘ ⌃ ⌥, keys
+  like ↩ esc and the arrows, and a modifier tapped on its own, "Shift
+  × 2"), in the same pill near the bottom. Each caption is a block on
+  the Keys track under the trim bar: drag it to move it, tap it and drag
+  its white handles to change how long it shows, or Change and Remove.
+  The player shows the caption at the white line, and Save draws it into
+  the clip. A caption over a cut is shortened by the cut.
 - **Clips.** Saved clips of the current project are listed under Clips.
   Tap one to watch it again and change its trim and cuts, then Save to
   export it again; what was trimmed or cut before is still there to bring
@@ -113,8 +126,8 @@ the same way in both targets.
   1179 × 2556 on an iPhone 15 Pro, held upright). Turned the right way up
   for the way the device was held when the take started.
 - The whole screen is recorded, including the status bar and its red
-  recording indicator. There's no cursor on iOS and no keystroke overlay:
-  iOS doesn't let an app see keys pressed in other apps.
+  recording indicator. There's no cursor on iOS. Keys show only where
+  you add them in the editor (see Key captions).
 - No audio.
 - Every clip is exported once, trimmed or not, because the broadcast
   arrives with a variable frame rate and turned sideways in landscape.
@@ -154,7 +167,15 @@ first device run, check:
   from ReplayKit's orientation attachment on the first frame; turning the
   device mid-take isn't handled);
 - the extension's memory use on a long take, on the largest screen you
-  have.
+  have;
+- that pressing a shortcut in the editor adds a caption. Keys are read
+  through GameController's `GCKeyboard`, which needs no focus; iPadOS
+  keeps some shortcuts (⌘H, ⌘Tab, ⌘Space) for itself, so those never
+  arrive. Letters are read as on a US keyboard;
+- that the caption in the saved clip sits where the preview shows it,
+  near the bottom and the right way up (Core Animation in the export
+  puts the origin at the bottom left; if it lands at the top, that's
+  the line to flip in `ClipExporter.captionTool`).
 
 ## Code
 
@@ -165,10 +186,12 @@ MonkeySee/                    the app (SwiftUI)
   RootView.swift              the main list (the Mac sidebar's counterpart)
   RecordView.swift            the sheet with Start broadcast and Stop
   BroadcastButton.swift       wraps the system broadcast picker
-  EditorView.swift            player, trim bar, cuts, Save, Discard and Delete
+  EditorView.swift            player, trim bar, cuts, key captions, Save, Discard and Delete
   TrimBar.swift               the filmstrip with the yellow handles and red cuts
+  CaptionTrack.swift          the Keys track under the trim bar
+  KeyCaptions.swift           keyboard listener, the caption pill, the Keys sheet
   ClipLibrary.swift           saved clips, their originals and edits
-  ClipExporter.swift          kept parts to constant-30-fps H.264 mp4
+  ClipExporter.swift          kept parts to constant-30-fps H.264 mp4, captions drawn in
   Slug.swift                  file names, same as the Mac app
   Assets.xcassets/AppIcon     the Mac app's icon at 1024 × 1024
 Broadcast/                    the Broadcast Upload Extension

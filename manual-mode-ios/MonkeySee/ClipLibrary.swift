@@ -8,13 +8,44 @@ struct Cut: Identifiable, Codable, Equatable {
     var end: Double
 }
 
+/// Keys shown in a pill near the bottom of the clip, like agent mode's
+/// HUD, from `start` to `end` in seconds of the original take. `caps` are
+/// the labels in order ("⌘", "K"); `count` is the "× 2" of a modifier
+/// tapped again, or 0.
+struct KeyCaption: Identifiable, Codable, Equatable, Sendable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    var caps: [String]
+    var count: Int = 0
+
+    /// How long a new caption shows, like the HUD's hold.
+    static let defaultLength = 1.4
+
+    var label: String {
+        caps.joined(separator: " ") + (count > 1 ? " × \(count)" : "")
+    }
+}
+
+/// A caption placed in the saved clip, in seconds of the clip.
+struct TimedCaption: Sendable {
+    var caption: KeyCaption
+    var start: Double
+    var end: Double
+}
+
 /// How a clip is made from its original take: the part between `start` and
-/// `end`, minus the cuts. Saved beside the original so the trim and cuts
-/// can be changed later.
+/// `end`, minus the cuts, with the key captions on top. Saved beside the
+/// original so all of it can be changed later.
 struct ClipEdit: Codable, Equatable {
     var start: Double
     var end: Double
     var cuts: [Cut] = []
+    var captions: [KeyCaption] = []
+
+    enum CodingKeys: String, CodingKey {
+        case start, end, cuts, captions
+    }
 
     /// The parts that end up in the clip, in order.
     var segments: [ClosedRange<Double>] {
@@ -42,6 +73,36 @@ struct ClipEdit: Codable, Equatable {
         segments.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
     }
 
+    /// Where each caption shows in the saved clip. A caption over a cut is
+    /// shortened by the cut; one that's only in trimmed or cut parts is
+    /// left out.
+    var timedCaptions: [TimedCaption] {
+        var placed: [(range: ClosedRange<Double>, offset: Double)] = []
+        var offset = 0.0
+        for segment in segments {
+            placed.append((segment, offset))
+            offset += segment.upperBound - segment.lowerBound
+        }
+        var result: [TimedCaption] = []
+        for caption in captions.sorted(by: { $0.start < $1.start }) {
+            var pieces: [TimedCaption] = []
+            for (range, offset) in placed {
+                let a = max(caption.start, range.lowerBound)
+                let b = min(caption.end, range.upperBound)
+                guard b - a >= 0.05 else { continue }
+                let start = offset + a - range.lowerBound
+                let end = offset + b - range.lowerBound
+                if let last = pieces.last, abs(last.end - start) < 0.001 {
+                    pieces[pieces.count - 1].end = end
+                } else {
+                    pieces.append(TimedCaption(caption: caption, start: start, end: end))
+                }
+            }
+            result += pieces
+        }
+        return result
+    }
+
     var timeRanges: [CMTimeRange] {
         segments.map {
             CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 600),
@@ -58,7 +119,24 @@ struct ClipEdit: Codable, Equatable {
             let a = max(cut.start, 0), b = min(cut.end, duration)
             return b > a ? Cut(id: cut.id, start: a, end: b) : nil
         }
+        edit.captions = edit.captions.compactMap { caption in
+            var c = caption
+            c.start = max(caption.start, 0)
+            c.end = min(caption.end, duration)
+            return c.end > c.start ? c : nil
+        }
         return edit
+    }
+}
+
+extension ClipEdit {
+    /// Reads edits saved before cuts or captions existed too.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        start = try container.decode(Double.self, forKey: .start)
+        end = try container.decode(Double.self, forKey: .end)
+        cuts = try container.decodeIfPresent([Cut].self, forKey: .cuts) ?? []
+        captions = try container.decodeIfPresent([KeyCaption].self, forKey: .captions) ?? []
     }
 }
 
@@ -143,10 +221,13 @@ enum ClipLibrary {
     /// `source` as the clip's original (moving it there if it isn't already)
     /// and saves the edit beside it. The export comes first, so nothing is
     /// moved or replaced if it fails.
-    static func make(_ destination: URL, from source: URL, edit: ClipEdit) async throws {
+    /// `scale` is pixels per point on the screen that was recorded, so the
+    /// key captions come out at the HUD's size.
+    static func make(_ destination: URL, from source: URL, edit: ClipEdit, scale: CGFloat) async throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("monkeysee-\(UUID().uuidString).mp4")
-        try await ClipExporter.export(source: source, segments: edit.timeRanges, to: temp)
+        try await ClipExporter.export(source: source, segments: edit.timeRanges,
+                                      captions: edit.timedCaptions, scale: scale, to: temp)
 
         let original = originalURL(forClip: destination, fileExtension: source.pathExtension.lowercased())
         if source.standardizedFileURL.path != original.standardizedFileURL.path {

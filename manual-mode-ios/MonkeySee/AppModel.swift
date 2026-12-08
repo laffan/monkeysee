@@ -321,17 +321,18 @@ final class AppModel: ObservableObject {
     /// becomes the clip's original, so the edit can be changed later. An
     /// older clip with the same name is replaced, original and all.
     @MainActor
-    func save(_ take: Take, edit: ClipEdit, featureName: String, projectName: String) async throws {
+    func save(_ take: Take, edit: ClipEdit, featureName: String, projectName: String, scale: CGFloat) async throws {
         let destination = outputURL(featureName: featureName, projectName: projectName)
-        try await ClipLibrary.make(destination, from: take.videoURL, edit: edit)
+        try await ClipLibrary.make(destination, from: take.videoURL, edit: edit, scale: scale)
         removeFiles(of: take)
         finishedSaving(destination)
     }
 
     /// Exports a saved clip again from its original with a changed edit.
+    /// `scale` is the screen's pixels per point, for the key captions.
     @MainActor
-    func save(_ clip: SavedClip, edit: ClipEdit) async throws {
-        try await ClipLibrary.make(clip.url, from: clip.sourceURL, edit: edit)
+    func save(_ clip: SavedClip, edit: ClipEdit, scale: CGFloat) async throws {
+        try await ClipLibrary.make(clip.url, from: clip.sourceURL, edit: edit, scale: scale)
         finishedSaving(clip.url)
     }
 
